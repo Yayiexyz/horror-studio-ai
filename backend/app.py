@@ -3,12 +3,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from huggingface_hub import InferenceClient
-import base64, os, re
-from io import BytesIO
+import base64, json, os, re, time, urllib.parse, urllib.request, urllib.error, uuid
 
 ROOT = Path(__file__).resolve().parent.parent
-app = FastAPI(title="Horror Studio AI", version="0.2.0")
+app = FastAPI(title="Horror Studio AI", version="0.3.0")
 app.mount("/assets", StaticFiles(directory=ROOT / "frontend"), name="assets")
 
 class CreateRequest(BaseModel):
@@ -20,23 +18,49 @@ class CreateRequest(BaseModel):
 class ImageRequest(BaseModel):
     prompt: str = Field(min_length=10, max_length=3000)
 
+def comfy_url(path: str) -> str:
+    base = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+    return base + path
+
+def http_json(url: str, payload=None, timeout=20):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={"Content-Type":"application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+def make_comfy_workflow(prompt: str):
+    checkpoint = os.getenv("COMFYUI_CHECKPOINT", "v1-5-pruned-emaonly.safetensors")
+    negative = "blurry, low quality, text, watermark, logo, extra limbs, deformed hands"
+    seed = int.from_bytes(os.urandom(4), "big")
+    return {
+        "1": {"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":checkpoint}},
+        "2": {"class_type":"CLIPTextEncode","inputs":{"text":prompt,"clip":["1",1]}},
+        "3": {"class_type":"CLIPTextEncode","inputs":{"text":negative,"clip":["1",1]}},
+        "4": {"class_type":"EmptyLatentImage","inputs":{"width":512,"height":896,"batch_size":1}},
+        "5": {"class_type":"KSampler","inputs":{"seed":seed,"steps":22,"cfg":7,"sampler_name":"euler","scheduler":"normal","denoise":1,"model":["1",0],"positive":["2",0],"negative":["3",0],"latent_image":["4",0]}},
+        "6": {"class_type":"VAEDecode","inputs":{"samples":["5",0],"vae":["1",2]}},
+        "7": {"class_type":"SaveImage","inputs":{"filename_prefix":"horror_studio/scene","images":["6",0]}}
+    }
+
 @app.get("/")
 def home():
     return FileResponse(ROOT / "frontend" / "index.html")
 
 @app.get("/api/health")
 def health():
-    return {
-        "status": "ok",
-        "app": "Horror Studio AI",
-        "mode": "storyboard-plus-optional-huggingface-image",
-        "image_generation_configured": bool(os.getenv("HF_TOKEN")),
-    }
+    base = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+    try:
+        http_json(base + "/system_stats", timeout=3)
+        connected = True
+        detail = "ComfyUI reachable"
+    except Exception:
+        connected = False
+        detail = "ComfyUI not reachable from the app server"
+    return {"status":"ok","app":"Horror Studio AI","mode":"open-source-comfyui","comfyui_connected":connected,"comfyui_detail":detail,"checkpoint":os.getenv("COMFYUI_CHECKPOINT","v1-5-pruned-emaonly.safetensors")}
 
 @app.post("/api/storyboard")
 def storyboard(req: CreateRequest):
     idea = re.sub(r"\s+", " ", req.idea).strip()
-    language = req.language
     beats = [
         ("The ordinary world", "Establish the location and protagonist. Introduce one detail that feels slightly wrong.", "Slow push-in", "Distant wind"),
         ("The first clue", "The protagonist notices an unexplained sound or object connected to the premise.", "Gentle pan right", "Soft room tone, faint creak"),
@@ -58,34 +82,45 @@ def storyboard(req: CreateRequest):
     for i,(title,beat,camera,sfx) in enumerate(beats,1):
         narration = f"{beat} The story follows {req.protagonist.lower()} as the mystery of {idea.lower()} unfolds." if i in (1,4,8,12,15) else beat
         visual = f"Vertical 9:16 original 2D educational-cartoon horror illustration, clean bold black outlines, flat muted colors, subtle cel shading, cinematic lighting, consistent protagonist: {req.protagonist}. Scene: {beat} Story premise: {idea}. No text, no watermark."
-        if language.lower().startswith("tag"):
+        if req.language.lower().startswith("tag"):
             narration = f"{beat} Sundan ang kuwento ni {req.protagonist.lower()} habang unti-unting nabubunyag ang hiwaga: {idea}."
         scenes.append({"scene":i,"start":(i-1)*4,"duration":4,"title":title,"narration":narration,"visual_prompt":visual,"camera":camera,"sound_effects":sfx})
-    return {"title":idea[:72],"duration_seconds":60,"scene_count":15,"aspect_ratio":"9:16","resolution":"1080x1920","language":language,"tone":req.tone,"status":"storyboard_only","notice":"Storyboard is template-generated. AI image generation is available when HF_TOKEN is configured; voice, sound and video rendering are not connected yet.","scenes":scenes}
+    return {"title":idea[:72],"duration_seconds":60,"scene_count":15,"aspect_ratio":"9:16","resolution":"1080x1920","language":req.language,"tone":req.tone,"status":"storyboard_only","notice":"Storyboard is template-generated. Image generation uses your own ComfyUI instance and local model files; no paid inference API is used.","scenes":scenes}
 
 @app.post("/api/generate-image")
 def generate_image(req: ImageRequest):
-    token = os.getenv("HF_TOKEN")
-    if not token:
-        raise HTTPException(status_code=503, detail="Hugging Face is not connected yet. Add HF_TOKEN in Render → Environment, then redeploy.")
-    model = os.getenv("HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-dev")
     try:
-        client = InferenceClient(api_key=token)
-        image = client.text_to_image(
-            prompt=req.prompt,
-            model=model,
-            width=768,
-            height=1360,
-        )
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-        return {"image_data_url": "data:image/png;base64," + encoded, "model": model}
+        queued = http_json(comfy_url("/prompt"), {"prompt":make_comfy_workflow(req.prompt),"client_id":str(uuid.uuid4())}, timeout=30)
+        prompt_id = queued.get("prompt_id")
+        if not prompt_id:
+            raise HTTPException(status_code=502, detail=f"ComfyUI did not accept the workflow: {queued}")
+        deadline = time.time() + int(os.getenv("COMFYUI_TIMEOUT_SECONDS","240"))
+        history = None
+        while time.time() < deadline:
+            time.sleep(2)
+            try:
+                history = http_json(comfy_url("/history/" + urllib.parse.quote(prompt_id)), timeout=15).get(prompt_id)
+            except Exception:
+                history = None
+            if history and history.get("outputs"):
+                break
+            if history and history.get("status",{}).get("status_str") == "error":
+                raise HTTPException(status_code=502, detail="ComfyUI workflow failed. Check the ComfyUI console for node/model errors.")
+        if not history or not history.get("outputs"):
+            raise HTTPException(status_code=504, detail="Image generation timed out. Check the ComfyUI queue and server.")
+        for node_output in history["outputs"].values():
+            for item in node_output.get("images",[]):
+                params = urllib.parse.urlencode({"filename":item["filename"],"subfolder":item.get("subfolder",""),"type":item.get("type","output")})
+                with urllib.request.urlopen(comfy_url("/view?"+params), timeout=30) as response:
+                    encoded = base64.b64encode(response.read()).decode("ascii")
+                return {"image_data_url":"data:image/png;base64,"+encoded,"model":os.getenv("COMFYUI_CHECKPOINT","v1-5-pruned-emaonly.safetensors"),"engine":"ComfyUI"}
+        raise HTTPException(status_code=502, detail="ComfyUI finished but returned no image. Check the SaveImage node.")
+    except HTTPException:
+        raise
+    except urllib.error.URLError as exc:
+        raise HTTPException(status_code=503, detail=f"Cannot connect to ComfyUI at {os.getenv('COMFYUI_URL','http://127.0.0.1:8188')}. The ComfyUI server must be running and reachable from this backend.")
     except Exception as exc:
-        message = str(exc)
-        if len(message) > 500:
-            message = message[:500]
-        raise HTTPException(status_code=502, detail=f"Hugging Face image generation failed: {message}")
+        raise HTTPException(status_code=502, detail=f"ComfyUI image generation failed: {str(exc)[:400]}")
 
 @app.post("/api/export")
 def export_storyboard(payload: dict):

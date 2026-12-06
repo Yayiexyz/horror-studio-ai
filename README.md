@@ -1,47 +1,43 @@
-# Horror Studio AI — Open Source Browser MVP
+# Horror Studio AI — Open-source self-hosted studio
 
-A browser-first, self-hostable starter for planning 60-second vertical horror videos.
+A browser-first storyboard studio with optional local ComfyUI image generation.
 
-## What works in this MVP
-- Browser dashboard with project prompt and 15-scene storyboard.
-- Deterministic scene-plan generation (clearly labelled as a starter engine, not an LLM).
-- Per-scene narration, visual prompts, camera direction and SFX cues.
-- Export storyboard JSON.
-- FastAPI backend and Docker deployment scaffold.
+## What works
+- 15-scene / 60-second storyboard planner (template-based).
+- English or Tagalog narration text.
+- Scene visual prompts, camera notes and SFX cues.
+- JSON export.
+- One-image-at-a-time generation through the ComfyUI HTTP API.
 
-## What is not enabled yet
-- No actual image/video model is bundled or called.
-- No hosted voice/SFX generation is configured.
-- MP4 rendering is a next integration step; this MVP does not claim to render videos.
-- A public browser URL requires deploying this source to a host. Free hosting does not imply free GPU inference.
+## Truly free / no usage-meter API path
+This project does not call Hugging Face Inference Providers, OpenAI, or another paid image API. It sends generation workflows to a ComfyUI server that you run and control. Model files and compute run on your own hardware. There is no per-image API bill, but electricity, hardware limits, model licenses, storage and your internet connection still apply. It is not unlimited in speed or capacity.
 
-## Run locally for development
+## Important hosting architecture
+The web app is currently deployed on Render. Render's free web service is CPU-only for this use case and cannot access your laptop's `localhost`. To generate images from the hosted Render website, the backend needs a secure network route to your running ComfyUI server. Do not expose ComfyUI's port directly to the public internet. Use a private VPN/tunnel with access controls, or run the app backend and ComfyUI on the same trusted machine/network.
+
+Set these Render/backend environment variables only after configuring a secure route:
+- `COMFYUI_URL`: reachable ComfyUI base URL (default `http://127.0.0.1:8188`)
+- `COMFYUI_CHECKPOINT`: exact checkpoint filename installed in ComfyUI (default `v1-5-pruned-emaonly.safetensors`)
+- `COMFYUI_TIMEOUT_SECONDS`: optional generation timeout (default 240)
+
+The default workflow uses a standard CheckpointLoaderSimple, CLIPTextEncode, EmptyLatentImage (512x896), KSampler, VAEDecode and SaveImage graph. It assumes a compatible SD 1.5 checkpoint. If your checkpoint is different, adjust the workflow before use.
+
+## Run ComfyUI on Windows
+Follow the official ComfyUI installation instructions: https://github.com/Comfy-Org/ComfyUI
+The official project recommends Comfy Desktop for new users and also documents Windows portable builds. Install a model checkpoint separately and review its license and commercial-use terms. A smaller SD 1.5 checkpoint is a more realistic first test on a 6 GB VRAM GPU than large high-resolution models.
+
+Start ComfyUI with its API enabled (default local server at `http://127.0.0.1:8188`). Keep it bound to localhost unless you know how to secure remote access.
+
+## MP4, voice and audio
+This version does not yet render MP4 or generate TTS/SFX. FFmpeg and open-source TTS can be integrated in a later stage. No unlimited free hosted GPU service is promised.
+
+## Development
 ```bash
 cd backend
 python -m venv .venv
-# Windows: .venv\\Scripts\\activate
-# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app:app --reload --host 0.0.0.0 --port 8000
+uvicorn app:app --reload --host 127.0.0.1 --port 8000
 ```
-Open `http://localhost:8000`. For a public deployment, use the included Dockerfile on a compatible container host and configure persistent storage if adding job history.
+Open `http://127.0.0.1:8000`.
 
-## Open-source stack
-- Python + FastAPI (MIT)
-- Vanilla HTML/CSS/JavaScript frontend
-- Optional future integrations: ComfyUI / SDXL or another locally hosted image model, Piper TTS, FFmpeg.
-
-Review model and voice licenses separately before commercial use. Keep secrets server-side; never place API keys in frontend JavaScript.
-
-
-## Optional AI image generation (Hugging Face)
-
-The Studio can generate a single storyboard scene image at a time through Hugging Face Inference Providers.
-
-1. Create a Hugging Face User Access Token with **Inference Providers** permission at https://huggingface.co/settings/tokens.
-2. In Render, open the `horror-studio-ai` web service → **Environment**.
-3. Add `HF_TOKEN` with the token as its value. Never put this token in frontend code or commit it to GitHub.
-4. Optionally set `HF_IMAGE_MODEL`; the default is `black-forest-labs/FLUX.1-dev`.
-5. Save changes and redeploy. Generate only one scene image at a time from the storyboard.
-
-**Cost note:** Hugging Face's current pricing page says Free users have no included monthly Inference Providers credits; credits must be purchased to use paid routed inference. Check current pricing and usage before adding credits. A token alone does not guarantee free generation.
+Keep credentials and private tunnel tokens out of GitHub. Review each model's license before commercial use.

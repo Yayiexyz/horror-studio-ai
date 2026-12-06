@@ -35,7 +35,7 @@ def health():
 
 @app.post("/api/storyboard")
 def storyboard(req: CreateRequest):
-    idea = re.sub(r"\\s+", " ", req.idea).strip()
+    idea = re.sub(r"\s+", " ", req.idea).strip()
     language = req.language
     beats = [
         ("The ordinary world", "Establish the location and protagonist. Introduce one detail that feels slightly wrong.", "Slow push-in", "Distant wind"),

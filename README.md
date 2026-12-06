@@ -32,3 +32,16 @@ Open `http://localhost:8000`. For a public deployment, use the included Dockerfi
 - Optional future integrations: ComfyUI / SDXL or another locally hosted image model, Piper TTS, FFmpeg.
 
 Review model and voice licenses separately before commercial use. Keep secrets server-side; never place API keys in frontend JavaScript.
+
+
+## Optional AI image generation (Hugging Face)
+
+The Studio can generate a single storyboard scene image at a time through Hugging Face Inference Providers.
+
+1. Create a Hugging Face User Access Token with **Inference Providers** permission at https://huggingface.co/settings/tokens.
+2. In Render, open the `horror-studio-ai` web service → **Environment**.
+3. Add `HF_TOKEN` with the token as its value. Never put this token in frontend code or commit it to GitHub.
+4. Optionally set `HF_IMAGE_MODEL`; the default is `black-forest-labs/FLUX.1-dev`.
+5. Save changes and redeploy. Generate only one scene image at a time from the storyboard.
+
+**Cost note:** Hugging Face's current pricing page says Free users have no included monthly Inference Providers credits; credits must be purchased to use paid routed inference. Check current pricing and usage before adding credits. A token alone does not guarantee free generation.
